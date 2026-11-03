@@ -1,0 +1,3 @@
+id,node,stream,open_min,close_min,unload_min
+F-WET,N62,wet,390,750,10
+F-DRY,N63,dry,390,750,10

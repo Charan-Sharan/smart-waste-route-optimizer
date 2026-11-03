@@ -1,0 +1,5 @@
+id,stream,capacity_kg,capacity_l,depot,shift_start,shift_end,access_class,available
+W1,wet,90,240,N00,390,750,small,1
+W2,wet,90,240,N00,390,750,small,1
+D1,dry,70,350,N00,390,750,small,1
+D2,dry,70,350,N00,390,750,small,1

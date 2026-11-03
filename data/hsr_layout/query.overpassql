@@ -1,0 +1,1 @@
+[out:json][timeout:25];way["highway"](12.91,77.635,12.917,77.643)->.roads;(.roads;node(w.roads);rel(bw.roads)["type"="restriction"];);out body;
