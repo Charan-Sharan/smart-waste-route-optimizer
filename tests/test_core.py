@@ -7,6 +7,7 @@ from pathlib import Path
 from waste_route.data import Dataset, generate_sample, load_dataset
 from waste_route.graph import RoadNetwork, nx
 from waste_route.models import Facility, Household, Request, Task, Vehicle, VehicleState
+from waste_route.playback import pickup_completion_times
 from waste_route.recovery import recover
 from waste_route.routing import Infeasible, Router
 from waste_route.simulation import Simulation, plan_metrics, run_week
@@ -130,6 +131,8 @@ class RoutingTests(unittest.TestCase):
         plan = self.router().compare([request(kg=25, litres=45)])["optimized"]
         self.assertEqual(plan.completed_ids(), {"r1"})
         self.assertEqual(len(plan.routes["W1"].tasks), 3)
+        last_pickup = max(visit.departure for visit in plan.routes["W1"].visits if visit.task)
+        self.assertEqual(pickup_completion_times(plan.routes.values(), plan.completed_ids()), [last_pickup])
         self.assert_feasible(plan)
 
     def test_closed_facility_and_missing_stream_are_explained(self):

@@ -14,6 +14,15 @@ class DashboardTests(unittest.TestCase):
         app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=60).run()
         self.assertEqual(list(app.exception), [])
         self.assertEqual(app.metric[0].value, "120 / 120")
+        app.selectbox[1].select("W1").run()
+        app.checkbox(key="route_playback").check().run()
+        self.assertEqual(list(app.exception), [])
+        self.assertIn('"vehicle": "W1"', app.get("iframe")[0].proto.srcdoc)
+        app.selectbox[1].select("All vehicles").run()
+        self.assertEqual(len(app.get("iframe")), 1)
+        self.assertIn('"label": "Nearest neighbour"', app.get("iframe")[0].proto.srcdoc)
+        self.assertIn('"label": "Optimized"', app.get("iframe")[0].proto.srcdoc)
+        self.assertTrue(any("less driving" in notice.value for notice in app.success))
         app.button[0].click().run()  # controlled, identical-request comparison
         self.assertEqual(list(app.exception), [])
         app.button[3].click().run()  # recovery from a mid-shift failure

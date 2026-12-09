@@ -5,10 +5,12 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 from waste_route.data import DEFAULT_DATA, HSR_DATA, load_dataset
 from waste_route.mapview import geographic_route_map, route_geojson, study_area_map
 from waste_route.osm import HSR_BBOX, build_dataset, fetch_osm, map_download_url
+from waste_route.playback import pickup_completion_times, playback_html
 from waste_route.recovery import recover
 from waste_route.routing import Infeasible, Router
 from waste_route.simulation import METHODS, plan_metrics, route_rows, run_week
@@ -17,6 +19,7 @@ st.set_page_config(page_title="Collection Lab · Bengaluru", page_icon="♻️",
 
 COLORS = ["#0f766e", "#2563eb", "#d97706", "#9333ea"]
 LABELS = {"fixed": "Fixed street order", "nearest": "Nearest neighbour", "optimized": "Optimized"}
+embed_html = getattr(st, "iframe", components.html)
 
 
 @st.cache_data(show_spinner="Simulating collection and comparing routes…")
@@ -155,9 +158,18 @@ dispatch, compare, operations, evidence = st.tabs(["Dispatch", "Compare routes",
 
 with dispatch:
     selected = st.selectbox("Show route", ["All vehicles", *plan.routes])
-    st.plotly_chart(route_map(dataset, plan, selected), width="stretch")
-    st.caption("Imported street geometry" if dataset.metadata.get("coordinates") == "EPSG:4326" else "Illustrative road graph")
-    st.caption("Route sequence numbers include unloading visits. CSV paths preserve directed road order.")
+    selected_route = plan.routes.get(selected)
+    can_play = selected_route is not None and selected_route.finish > selected_route.start.minute
+    if can_play and st.checkbox("Show route playback", key="route_playback"):
+        st.caption(f"{selected} · Simulated shift time · Playback follows the planned road segments.")
+        color = COLORS[list(plan.routes).index(selected) % len(COLORS)]
+        embed_html(playback_html(dataset, [(selected, color, [selected_route], None)]), height=510)
+    else:
+        if selected == "All vehicles" and any(route.visits for route in plan.routes.values()):
+            st.caption("Select a vehicle to play its route.")
+        st.plotly_chart(route_map(dataset, plan, selected), width="stretch")
+        st.caption("Imported street geometry" if dataset.metadata.get("coordinates") == "EPSG:4326" else "Illustrative road graph")
+        st.caption("Route sequence numbers include unloading visits. CSV paths preserve directed road order.")
     if dataset.metadata.get("coordinates") == "EPSG:4326":
         st.download_button("Download routes as GeoJSON", json.dumps(route_geojson(dataset, plan), indent=2),
                            f"day{day + 1}_{method}.geojson", "application/geo+json")
@@ -181,6 +193,61 @@ with dispatch:
     st.dataframe(pd.DataFrame(metrics["utilization"]), hide_index=True, width="stretch")
 
 with compare:
+    st.subheader("Head-to-head route replay")
+    baseline_method = st.segmented_control(
+        "Baseline", ("nearest", "fixed"), default="nearest", format_func=LABELS.__getitem__,
+        key="comparison_baseline",
+    ) or "nearest"
+    optimized = results["optimized"][day].plan
+    baseline = results[baseline_method][day].plan
+    if baseline.requests != optimized.requests:
+        baseline = Router(dataset.network, [route.vehicle for route in optimized.routes.values()],
+                          dataset.facilities).construct(optimized.requests, baseline_method)
+    st.caption(f"Day {day + 1} · Same {len(optimized.requests)} pickup requests, fleet and constraints · One simulated clock")
+    baseline_done = baseline.completed_ids()
+    optimized_done = optimized.completed_ids()
+    saved_m = baseline.distance_m - optimized.distance_m
+    if optimized_done and baseline_done == optimized_done and saved_m > 0:
+        st.success(f"**{saved_m / baseline.distance_m:.1%} less driving** · "
+                   f"{saved_m / 1000:.2f} km saved with the same {len(optimized_done)} planned pickups.")
+    elif baseline_done != optimized_done:
+        overdue_ids = {request.id for request in optimized.requests if request.priority == 0}
+        st.info(f"The plans serve different requests. Overdue pickups planned: "
+                f"{len(baseline_done & overdue_ids)} for the baseline and "
+                f"{len(optimized_done & overdue_ids)} for the optimizer.")
+    with st.expander("Estimated fuel use"):
+        mileage = st.number_input("Assumed fleet mileage (km/L)", min_value=0.1, value=5.0, step=0.5)
+        st.caption("Both fleets use the same assumed mileage. Estimates cover driving distance and exclude idling.")
+        fuel = st.columns(3)
+        fuel[0].metric(f"{LABELS[baseline_method]} fuel", f"{baseline.distance_m / 1000 / mileage:.2f} L")
+        fuel[1].metric("Optimized fuel", f"{optimized.distance_m / 1000 / mileage:.2f} L")
+        fuel[2].metric("Fuel saved" if saved_m >= 0 else "Additional fuel",
+                       f"{abs(saved_m) / 1000 / mileage:.2f} L")
+    if any(route.visits for candidate in (baseline, optimized) for route in candidate.routes.values()):
+        panels = []
+        finish_times = []
+        for candidate, color, completed in ((baseline, "#a04a10", baseline_done),
+                                             (optimized, COLORS[0], optimized_done)):
+            routes = [route for route in candidate.routes.values() if route.visits]
+            finish = max((round(route.finish) for route in routes), default=None)
+            summary = {"distance": candidate.distance_m / 1000, "completed": len(completed),
+                       "required": len(optimized.requests), "finish": clock(finish) if finish is not None else "—",
+                       "pickup_times": pickup_completion_times(routes, completed)}
+            panels.append((LABELS[candidate.method], color, routes, summary))
+            finish_times.append(finish)
+        baseline_finish, optimized_finish = finish_times
+        if baseline_finish is not None and optimized_finish is not None:
+            finish_delta = optimized_finish - baseline_finish
+            if finish_delta:
+                direction = "later" if finish_delta > 0 else "earlier"
+                unit = "minute" if abs(finish_delta) == 1 else "minutes"
+                st.caption(f"The optimizer’s last truck returns {abs(finish_delta)} {unit} {direction}.")
+            else:
+                st.caption("Both fleets have the same last return time to the nearest minute.")
+        embed_html(playback_html(dataset, panels), height=545)
+    else:
+        st.info("This scenario has no planned trips to replay.")
+
     st.markdown("**Seven-day policy experiment**")
     st.caption("Each policy receives the same generated waste and fleet. Uncollected waste carries into its own next day, so later required pickup sets can differ. Compare distance alongside completion.")
     summary = []
@@ -204,13 +271,13 @@ with compare:
     st.plotly_chart(chart, width="stretch")
     st.download_button("Download daily comparison", pd.DataFrame(daily_rows).to_csv(index=False),
                        "comparison.csv", "text/csv")
-    st.markdown("**Controlled comparison on identical requests**")
-    st.caption("Re-run all methods on the selected day's optimized-policy input. This isolates routing from differences in prior missed collections.")
-    if st.button("Compare identical inputs"):
-        vehicles = [v for v in dataset.vehicles if v.id not in unavailable]
-        comparison = Router(dataset.network, vehicles, dataset.facilities).compare(results["optimized"][day].plan.requests)
-        st.dataframe(pd.DataFrame([{k: v for k, v in plan_metrics(p).items() if k != "utilization"}
-                                   for p in comparison.values()]), hide_index=True, width="stretch")
+    with st.expander("Detailed comparison for all methods"):
+        st.caption("Compare all three methods on the selected day's identical requests.")
+        if st.button("Compare identical inputs"):
+            vehicles = [route.vehicle for route in optimized.routes.values()]
+            comparison = Router(dataset.network, vehicles, dataset.facilities).compare(optimized.requests)
+            st.dataframe(pd.DataFrame([{k: v for k, v in plan_metrics(p).items() if k != "utilization"}
+                                       for p in comparison.values()]), hide_index=True, width="stretch")
 
 with operations:
     st.markdown("**Record a simulated pickup outcome**")

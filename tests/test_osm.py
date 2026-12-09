@@ -186,6 +186,10 @@ class OSMTests(unittest.TestCase):
             app.checkbox[0].uncheck().run()
             self.assertEqual(list(app.exception), [])
             self.assertTrue(any("OpenStreetMap" in c.value for c in app.caption))
+            app.selectbox[1].select("W1").run()
+            app.checkbox(key="route_playback").check().run()
+            self.assertEqual(list(app.exception), [])
+            self.assertIn('"vehicle": "W1"', app.get("iframe")[0].proto.srcdoc)
 
 
 if __name__ == "__main__":

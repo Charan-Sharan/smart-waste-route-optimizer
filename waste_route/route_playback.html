@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Truck route playback</title>
+<style>
+  body { margin: 0; color: #172b3a; font: 14px system-ui, sans-serif; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid #94a3b8; border-radius: 8px;
+           background: #fff; color: inherit; cursor: pointer; }
+  #play { min-width: 75px; background: #0f766e; border-color: #0f766e; color: #fff; }
+  input { flex: 1; min-width: 80px; accent-color: #0f766e; }
+  #status { margin: 0 0 8px; color: #334155; font-variant-numeric: tabular-nums; }
+  #panels { display: grid; gap: 12px; }
+  #panels.comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .comparison article { padding: 12px; border: 1px solid #cbd5e1; border-top: 4px solid var(--accent);
+                        border-radius: 10px; background: #fff; }
+  .panel-title { margin: 0; font-size: 18px; }
+  .score { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 5px 0; }
+  .score strong { font-size: 25px; color: var(--accent); }
+  .distance { margin: 4px 0; font-variant-numeric: tabular-nums; }
+  progress { display: block; width: 100%; height: 8px; accent-color: var(--accent); }
+  svg { display: block; width: 100%; height: 420px; border-radius: 10px; background: #f1f5f9; }
+  .comparison svg { height: 310px; margin-top: 8px; }
+  @media (max-width: 600px) {
+    .comparison article { padding: 8px; }
+    .panel-title { font-size: 15px; }
+    .comparison svg { height: 235px; }
+  }
+  @media (max-width: 600px) { svg { height: 340px; } }
+</style>
+<div class="controls">
+  <button id="play" type="button">Play</button>
+  <button id="restart" type="button">Restart</button>
+  <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Route progress">
+</div>
+<p id="status"></p>
+<div id="panels"></div>
+<template id="panel-template">
+  <article>
+    <svg viewBox="0 0 900 420" role="img">
+      <path class="roads" fill="none" stroke="#cbd5e1" stroke-width="2" vector-effect="non-scaling-stroke"></path>
+      <g class="routes"></g>
+    </svg>
+  </article>
+</template>
+<template id="truck-template">
+  <svg>
+    <g class="route">
+      <path class="route-path" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"
+            vector-effect="non-scaling-stroke"></path>
+      <g class="stops"></g>
+      <g class="truck">
+        <g class="truck-icon">
+          <circle r="5" stroke="white" stroke-width="2"></circle>
+          <text y="-6" text-anchor="middle" font-size="25">🚛</text>
+        </g>
+      </g>
+    </g>
+  </svg>
+</template>
+<script id="route-data" type="application/json">__ROUTE_DATA__</script>
+<script>
+  const get = id => document.getElementById(id);
+  const {roads, panels} = JSON.parse(get("route-data").textContent);
+  const svg = "http://www.w3.org/2000/svg";
+  const polyline = points => "M" + points.map(point => point.join(",")).join("L");
+  const roadGeometry = roads.map(polyline).join(" ");
+  const allRoutes = panels.flatMap(panel => panel.routes);
+  const comparison = panels.length > 1;
+  const maxDistance = Math.max(1, ...panels.map(panel => panel.summary?.distance ?? 0));
+  const container = get("panels");
+  container.classList.toggle("comparison", comparison);
+
+  for (const panel of panels) {
+    const article = get("panel-template").content.firstElementChild.cloneNode(true);
+    const map = article.querySelector("svg");
+    article.style.setProperty("--accent", panel.color);
+    map.setAttribute("aria-label", panel.label + " route map");
+    map.querySelector(".roads").setAttribute("d", roadGeometry);
+    if (comparison) {
+      const heading = document.createElement("h2");
+      heading.className = "panel-title";
+      heading.textContent = panel.label;
+      const score = document.createElement("p");
+      score.className = "score";
+      const planned = document.createElement("strong");
+      planned.textContent = panel.summary.distance.toFixed(2) + " km";
+      score.append(planned, `${panel.summary.completed} planned pickups · Last return ${panel.summary.finish}`);
+      panel.counter = document.createElement("p");
+      panel.counter.className = "distance";
+      panel.bar = document.createElement("progress");
+      panel.bar.max = maxDistance;
+      panel.bar.setAttribute("aria-label", panel.label + " distance driven in kilometres");
+      article.prepend(heading, score, panel.counter, panel.bar);
+    }
+    for (const route of panel.routes) {
+      const group = get("truck-template").content.querySelector(".route").cloneNode(true);
+      const line = group.querySelector(".route-path");
+      line.setAttribute("d", polyline(route.path));
+      line.setAttribute("stroke", panel.color);
+      route.marker = group.querySelector(".truck");
+      route.marker.setAttribute("data-vehicle", route.vehicle);
+      route.marker.querySelector("circle").setAttribute("fill", panel.color);
+      const label = document.createElementNS(svg, "title");
+      label.textContent = route.vehicle;
+      route.marker.append(label);
+      const stops = group.querySelector(".stops");
+      for (const [x, y, kind, label] of route.stops) {
+        const dot = document.createElementNS(svg, "circle");
+        dot.setAttribute("cx", x);
+        dot.setAttribute("cy", y);
+        dot.setAttribute("r", kind === "pickup" ? 3 : 6);
+        dot.setAttribute("fill", kind === "pickup" ? panel.color : kind === "unload" ? "#b45309" : "#0f172a");
+        dot.setAttribute("stroke", "white");
+        const title = document.createElementNS(svg, "title");
+        title.textContent = label;
+        dot.append(title);
+        stops.append(dot);
+      }
+      map.querySelector(".routes").append(group);
+    }
+    const {width, height} = map.viewBox.baseVal;
+    new ResizeObserver(() => {
+      const scale = Math.min(map.clientWidth / width, map.clientHeight / height);
+      if (scale <= 0) return;
+      for (const route of panel.routes) {
+        route.marker.querySelector(".truck-icon").setAttribute("transform", `scale(${1 / scale})`);
+      }
+    }).observe(map);
+    container.append(article);
+  }
+
+  const play = get("play");
+  const seek = get("seek");
+  const stepCount = Number(seek.max);
+  const start = Math.min(...allRoutes.map(route => route.timeline[0][0]));
+  const finish = Math.max(...allRoutes.map(route => route.timeline.at(-1)[0]));
+  const durationMs = 18000;
+  let progress = 0;
+  let animation = null;
+
+  function positionTruck(route, minute) {
+    const {timeline, marker} = route;
+    const beforeStart = minute <= timeline[0][0];
+    const nextIndex = timeline.findIndex(point => point[0] > minute);
+    const point = beforeStart ? timeline[0] : timeline[nextIndex < 0 ? timeline.length - 1 : nextIndex - 1];
+    const next = timeline[nextIndex] ?? point;
+    const fraction = !beforeStart && next !== point ? (minute - point[0]) / (next[0] - point[0]) : 0;
+    const x = point[1] + (next[1] - point[1]) * fraction;
+    const y = point[2] + (next[2] - point[2]) * fraction;
+    marker.setAttribute("transform", `translate(${x} ${y})`);
+    return {status: point[3], distance: point[4] + (next[4] - point[4]) * fraction};
+  }
+
+  function draw(value) {
+    progress = value;
+    const minute = value === 1 ? finish : start + (finish - start) * value;
+    let status;
+    for (const panel of panels) {
+      let distance = 0;
+      for (const route of panel.routes) {
+        const state = positionTruck(route, minute);
+        distance += state.distance / 1000;
+        status = state.status;
+      }
+      if (comparison) {
+        const completed = panel.summary.pickup_times.filter(time => time <= minute).length;
+        panel.counter.textContent = `${distance.toFixed(2)} km driven · ${completed}/${panel.summary.required} pickups`;
+        panel.bar.value = distance;
+      }
+    }
+    const rounded = Math.round(minute);
+    const time = [Math.floor(rounded / 60), rounded % 60].map(n => String(n).padStart(2, "0")).join(":");
+    const summary = comparison ? `${time} · Simulated shift clock` : `${time} · ${status}`;
+    get("status").textContent = summary;
+    seek.value = Math.round(value * stepCount);
+    seek.setAttribute("aria-valuetext", summary);
+  }
+
+  function pause() {
+    cancelAnimationFrame(animation);
+    animation = null;
+    play.textContent = progress === 1 ? "Replay" : "Play";
+  }
+
+  play.addEventListener("click", () => {
+    if (animation !== null) {
+      pause();
+      return;
+    }
+    if (progress === 1) draw(0);
+    const startingProgress = progress;
+    let firstFrame;
+    play.textContent = "Pause";
+    function tick(now) {
+      // Use the frame clock throughout. The first frame can predate the click.
+      firstFrame ??= now;
+      draw(Math.min(1, startingProgress + (now - firstFrame) / durationMs));
+      if (progress < 1) animation = requestAnimationFrame(tick);
+      else pause();
+    }
+    animation = requestAnimationFrame(tick);
+  });
+  get("restart").addEventListener("click", () => {
+    draw(0);
+    pause();
+  });
+  seek.addEventListener("input", () => {
+    draw(Number(seek.value) / stepCount);
+    pause();
+  });
+  draw(0);
+</script>
+</html>
